@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>교류 발전기 시뮬레이션</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #111827; color: white; font-family: 'Pretendard', sans-serif; touch-action: manipulation; }
+        .btn-active { background-color: #3b82f6 !important; border: 1px solid #60a5fa !important; }
+        canvas { touch-action: none; display: block; }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <header class="text-center mb-6">
+        <h1 class="text-2xl md:text-3xl font-bold mb-2">교류 발전기 시뮬레이션</h1>
+        <p class="text-gray-400 text-sm">바람 세기를 조절하여 유도 전류와 전압 파형을 관찰하세요.</p>
+    </header>
+
+    <main class="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="bg-gray-800 p-5 rounded-2xl shadow-xl">
+            <canvas id="generatorCanvas" class="w-full h-[250px] bg-black rounded-lg"></canvas>
+            
+            <div class="mt-6 space-y-6">
+                <div class="flex justify-between items-center">
+                    <label class="text-lg font-semibold">바람 세기 (-10 ~ 10)</label>
+                    <span id="speedValue" class="text-xl font-mono text-blue-400">0</span>
+                </div>
+                <input type="range" id="windSlider" min="-10" max="10" value="0" step="1" 
+                       class="w-full h-3 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500">
+                
+                <div class="grid grid-cols-2 gap-3">
+                    <button id="toggleCurrent" class="px-4 py-3 bg-gray-700 rounded-xl text-sm font-medium hover:bg-gray-600 transition">전류 흐름 보기</button>
+                    <button id="toggleField" class="px-4 py-3 bg-gray-700 rounded-xl text-sm font-medium hover:bg-gray-600 transition">자기장 보기</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-gray-800 p-5 rounded-2xl shadow-xl flex flex-col items-center">
+            <div id="displayArea" class="w-full h-[250px] flex items-center justify-center bg-black rounded-xl border border-gray-700 relative overflow-hidden">
+                <div id="bulbView" class="flex flex-col items-center">
+                    <div id="bulb" class="w-20 h-20 bg-gray-700 rounded-full transition-all duration-75 border-4 border-gray-600"></div>
+                    <p class="mt-4 text-gray-400 text-sm">전구 밝기</p>
+                </div>
+                <div id="galvView" class="hidden flex flex-col items-center">
+                    <div class="w-40 h-20 border-b-4 border-gray-500 relative overflow-hidden rounded-t-full">
+                        <div id="needle" class="absolute bottom-0 left-1/2 w-1 h-20 bg-red-500 origin-bottom transition-transform duration-75" style="transform: rotate(0deg);"></div>
+                    </div>
+                    <p class="mt-4 text-gray-400 text-sm">검류계</p>
+                </div>
+                <canvas id="scopeCanvas" class="hidden w-full h-full"></canvas>
+            </div>
+
+            <div class="mt-6 flex gap-2 w-full">
+                <button onclick="setView('bulb')" class="flex-1 px-3 py-3 bg-gray-700 rounded-lg hover:bg-gray-600 text-sm font-medium">전구</button>
+                <button onclick="setView('galv')" class="flex-1 px-3 py-3 bg-gray-700 rounded-lg hover:bg-gray-600 text-sm font-medium">검류계</button>
+                <button onclick="setView('scope')" class="flex-1 px-3 py-3 bg-gray-700 rounded-lg hover:bg-gray-600 text-sm font-medium">오실로스코프</button>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        const canvas = document.getElementById('generatorCanvas');
+        const ctx = canvas.getContext('2d');
+        const windSlider = document.getElementById('windSlider');
+        const speedValue = document.getElementById('speedValue');
+        
+        let windSpeed = 0;
+        let angle = 0;
+        let showCurrent = false;
+        let showField = false;
+        let currentView = 'bulb';
+        let particleOffset = 0; 
+        
+        const scopeCanvas = document.getElementById('scopeCanvas');
+        const sCtx = scopeCanvas.getContext('2d');
+        let history = [];
+
+        function resize() {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+            
+            // 캔버스가 숨겨져있어도 크기를 강제로 가져올 수 있게 부모 컨테이너 사용
+            const parent = scopeCanvas.parentElement;
+            scopeCanvas.width = parent.offsetWidth;
+            scopeCanvas.height = parent.offsetHeight;
+            
+            if (history.length === 0) {
+                history = new Array(scopeCanvas.width).fill(0);
+            }
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        function setView(mode) {
+            currentView = mode;
+            document.getElementById('bulbView').classList.toggle('hidden', mode !== 'bulb');
+            document.getElementById('galvView').classList.toggle('hidden', mode !== 'galv');
+            document.getElementById('scopeCanvas').classList.toggle('hidden', mode !== 'scope');
+            
+            // 모드 변경 시 캔버스 리사이징 재확인
+            resize();
+        }
+
+        windSlider.addEventListener('input', (e) => {
+            windSpeed = parseInt(e.target.value);
+            speedValue.innerText = windSpeed;
+        });
+
+        document.getElementById('toggleCurrent').onclick = (e) => {
+            showCurrent = !showCurrent;
+            e.target.classList.toggle('btn-active');
+        };
+
+        document.getElementById('toggleField').onclick = (e) => {
+            showField = !showField;
+            e.target.classList.toggle('btn-active');
+        };
+
+        function drawGenerator() {
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 50); ctx.lineTo(canvas.width - 40, cy - 50);
+            ctx.lineTo(canvas.width - 40, cy + 50); ctx.lineTo(cx, cy + 50);
+            ctx.stroke();
+
+            if (showField && windSpeed !== 0) {
+                ctx.strokeStyle = '#22c55e';
+                ctx.lineWidth = 8;
+                for(let i = -60; i <= 60; i += 40) {
+                    ctx.beginPath();
+                    const distortion = Math.sin(angle) * 15;
+                    ctx.moveTo(cx - 100, cy + i);
+                    ctx.quadraticCurveTo(cx, cy + i + distortion, cx + 100, cy + i);
+                    ctx.stroke();
+                }
+            }
+
+            ctx.fillStyle = '#ef4444'; ctx.fillRect(cx - 130, cy - 80, 40, 160);
+            ctx.fillStyle = '#3b82f6'; ctx.fillRect(cx + 90, cy - 80, 40, 160);
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(angle);
+            ctx.strokeStyle = '#d97706';
+            ctx.lineWidth = 10;
+            ctx.strokeRect(-50, -15, 100, 30);
+            ctx.restore();
+
+            if (showCurrent && windSpeed !== 0) {
+                const voltage = Math.sin(angle);
+                const flowDir = (windSpeed > 0) ? (voltage >= 0 ? 1 : -1) : (voltage >= 0 ? -1 : 1);
+                particleOffset += flowDir * 1.5;
+
+                ctx.fillStyle = '#fef08a';
+                for(let i = 0; i < 6; i++) {
+                    let pos = (particleOffset + i * 100) % 400;
+                    if(pos < 0) pos += 400;
+                    let x, y;
+                    if (pos < 200) { x = cx + pos; y = cy - 50; }
+                    else { x = (canvas.width - 40) - (pos - 200); y = cy + 50; }
+                    ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+        }
+
+        function updateDisplay() {
+            const voltage = Math.sin(angle) * windSpeed;
+            
+            if (currentView === 'bulb') {
+                const bulb = document.getElementById('bulb');
+                const brightness = Math.min(Math.abs(voltage) * 25, 255);
+                bulb.style.backgroundColor = `rgb(255, 255, ${255 - brightness})`;
+                if (brightness > 50) bulb.classList.add('shadow-[0_0_20px_rgba(255,255,0,0.5)]');
+                else bulb.classList.remove('shadow-[0_0_20px_rgba(255,255,0,0.5)]');
+            } 
+            else if (currentView === 'galv') {
+                const needle = document.getElementById('needle');
+                needle.style.transform = `rotate(${voltage * 8}deg)`;
+            }
+            else if (currentView === 'scope') {
+                sCtx.fillStyle = 'black';
+                sCtx.fillRect(0,0, scopeCanvas.width, scopeCanvas.height);
+                
+                sCtx.strokeStyle = '#333';
+                sCtx.lineWidth = 1;
+                for(let i=0; i<scopeCanvas.width; i+=40) { sCtx.beginPath(); sCtx.moveTo(i,0); sCtx.lineTo(i, scopeCanvas.height); sCtx.stroke(); }
+                for(let i=0; i<scopeCanvas.height; i+=40) { sCtx.beginPath(); sCtx.moveTo(0,i); sCtx.lineTo(scopeCanvas.width, i); sCtx.stroke(); }
+
+                history.push(voltage * 10);
+                if (history.length > scopeCanvas.width) history.shift();
+                
+                sCtx.beginPath();
+                sCtx.strokeStyle = '#22c55e';
+                sCtx.lineWidth = 3;
+                
+                for(let i = 0; i < history.length; i++) {
+                    const x = i;
+                    const y = scopeCanvas.height/2 - history[i];
+                    if (i === 0) sCtx.moveTo(x, y);
+                    else sCtx.lineTo(x, y);
+                }
+                sCtx.stroke();
+            }
+        }
+
+        function animate() {
+            angle += windSpeed * 0.05;
+            drawGenerator();
+            updateDisplay();
+            requestAnimationFrame(animate);
+        }
+
+        window.onload = animate;
+    </script>
+</body>
+</html>
